@@ -90,6 +90,47 @@ func TestNewSwitchBranch(t *testing.T) {
 			})
 		})
 
+		t.Run("indentation", func(t *testing.T) {
+			t.Parallel()
+			// main -> alpha -> beta -> {gamma -> delta, epsilon}
+			// The stack under main stays flat, with beta marked as the only child of alpha;
+			// below the fork at beta each generation is indented.
+			alpha := gitdomain.LocalBranchName("alpha")
+			beta := gitdomain.LocalBranchName("beta")
+			gamma := gitdomain.LocalBranchName("gamma")
+			delta := gitdomain.LocalBranchName("delta")
+			epsilon := gitdomain.LocalBranchName("epsilon")
+			lineage := configdomain.NewLineageWith(configdomain.LineageData{
+				alpha:   main,
+				beta:    alpha,
+				gamma:   beta,
+				delta:   gamma,
+				epsilon: beta,
+			})
+			branchInfos := gitdomain.BranchInfos{}
+			for _, branchName := range []gitdomain.LocalBranchName{main, alpha, beta, gamma, delta, epsilon} {
+				branchInfos = append(branchInfos, gitdomain.BranchInfo{Local: Some(gitdomain.BranchData{Name: branchName}), SyncStatus: gitdomain.SyncStatusLocalOnly})
+			}
+			have := dialog.NewSwitchBranchEntries(dialog.NewSwitchBranchEntriesArgs{
+				BranchesAndTypes:  configdomain.BranchesAndTypes{},
+				BranchInfos:       branchInfos,
+				BranchTypes:       []configdomain.BranchType{},
+				Lineage:           lineage,
+				Regexes:           []*regexp.Regexp{},
+				ShowAllBranches:   false,
+				UnknownBranchType: configdomain.UnknownBranchType(configdomain.BranchTypeFeatureBranch),
+			})
+			want := dialog.SwitchBranchEntries{
+				{Branch: "main", Indentation: "", OtherWorktree: false},
+				{Branch: "alpha", Indentation: "  ", OtherWorktree: false},
+				{Branch: "beta", Indentation: "└ ", OtherWorktree: false},
+				{Branch: "epsilon", Indentation: "    ", OtherWorktree: false},
+				{Branch: "gamma", Indentation: "    ", OtherWorktree: false},
+				{Branch: "delta", Indentation: "      ", OtherWorktree: false},
+			}
+			must.Eq(t, want, have)
+		})
+
 		t.Run("perennial branches", func(t *testing.T) {
 			t.Parallel()
 			perennial1 := gitdomain.LocalBranchName("perennial-1")
@@ -186,7 +227,7 @@ func TestNewSwitchBranch(t *testing.T) {
 				})
 				want := dialog.SwitchBranchEntries{
 					{Branch: "main", Indentation: "", OtherWorktree: false},
-					{Branch: "grandchild", Indentation: "    ", OtherWorktree: false},
+					{Branch: "grandchild", Indentation: "└ ", OtherWorktree: false},
 				}
 				must.Eq(t, want, have)
 			})

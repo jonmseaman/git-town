@@ -316,11 +316,37 @@ type SwitchBranchArgs struct {
 }
 
 // layoutBranches adds entries for the given branch and its children to the given entry list.
-// The entries are indented according to their position in the given lineage.
+// The entries are indented according to their position in the given lineage:
+// the children of a root branch are indented one level,
+// a branch that is the only visible child of its parent stays at its parent's indentation
+// so that long stacks don't drift to the right, and is marked with onlyChildMarker
+// to show that it hangs off the line above,
+// and where the tree forks, each subtree is indented one more level per generation
+// so that sibling stacks remain distinguishable.
 func layoutBranches(args layoutBranchesArgs) {
-	if args.excludeBranches.Contains(args.branch) {
+	node, hasNode := buildBranchLayoutNode(args).Get()
+	if !hasNode {
 		return
 	}
+	node.place(branchPlacement{
+		belowFork:   false,
+		indentation: args.indentation,
+		isOnlyChild: false,
+		isRoot:      true,
+	}, args.result)
+}
+
+// onlyChildMarker replaces the last indentation level of a branch
+// that is displayed at the same indentation as its parent.
+const onlyChildMarker = "└ "
+
+// buildBranchLayoutNode provides the visible part of the branch tree rooted at the given branch.
+// It returns None if neither the branch nor any of its descendants are displayed.
+func buildBranchLayoutNode(args layoutBranchesArgs) Option[branchLayoutNode] {
+	if args.excludeBranches.Contains(args.branch) {
+		return None[branchLayoutNode]()
+	}
+	entry := None[SwitchBranchEntry]()
 	if args.branchInfos.HasLocalBranch(args.branch) || args.showAllBranches.Enabled() {
 		branchInfo, hasBranchInfo := args.branchInfos.FindByLocalName(args.branch).Get()
 		otherWorktree := hasBranchInfo && branchInfo.SyncStatus == gitdomain.SyncStatusOtherWorktree
@@ -331,29 +357,65 @@ func layoutBranches(args layoutBranchesArgs) {
 		hasCorrectBranchType := len(args.branchTypes) == 0 || slices.Contains(args.branchTypes, branchType)
 		matchesRegex := args.regexes.Matches(args.branch.String())
 		if hasCorrectBranchType && matchesRegex {
-			*args.result = append(*args.result, SwitchBranchEntry{
+			entry = Some(SwitchBranchEntry{
 				Branch:        args.branch,
-				Indentation:   args.indentation,
+				Indentation:   "",
 				OtherWorktree: otherWorktree,
 				Type:          branchType,
 			})
 		}
 	}
+	children := []branchLayoutNode{}
 	for _, child := range args.lineage.Children(args.branch, args.order) {
-		layoutBranches(layoutBranchesArgs{
-			branch:            child,
-			branchesAndTypes:  args.branchesAndTypes,
-			branchInfos:       args.branchInfos,
-			branchTypes:       args.branchTypes,
-			excludeBranches:   args.excludeBranches,
-			indentation:       args.indentation + "  ",
-			lineage:           args.lineage,
-			order:             args.order,
-			regexes:           args.regexes,
-			result:            args.result,
-			showAllBranches:   args.showAllBranches,
-			unknownBranchType: args.unknownBranchType,
-		})
+		childArgs := args
+		childArgs.branch = child
+		if childNode, hasChildNode := buildBranchLayoutNode(childArgs).Get(); hasChildNode {
+			children = append(children, childNode)
+		}
+	}
+	if entry.IsNone() && len(children) == 0 {
+		return None[branchLayoutNode]()
+	}
+	return Some(branchLayoutNode{children: children, entry: entry})
+}
+
+// branchLayoutNode is a branch in the displayed branch tree.
+// Its entry is None if the branch itself is not displayed but some of its descendants are.
+type branchLayoutNode struct {
+	children []branchLayoutNode
+	entry    Option[SwitchBranchEntry]
+}
+
+// branchPlacement describes where a branchLayoutNode goes in the displayed tree.
+type branchPlacement struct {
+	belowFork   bool   // whether an ancestor of the branch has more than one visible child
+	indentation string // the indentation of the branch
+	isOnlyChild bool   // whether the branch is displayed at its parent's indentation
+	isRoot      bool   // whether the branch has no parent
+}
+
+// place appends the entries of this node and its descendants to the given list.
+func (self branchLayoutNode) place(placement branchPlacement, result *SwitchBranchEntries) {
+	if entry, hasEntry := self.entry.Get(); hasEntry {
+		entry.Indentation = placement.indentation
+		if placement.isOnlyChild {
+			entry.Indentation = strings.TrimSuffix(placement.indentation, "  ") + onlyChildMarker
+		}
+		*result = append(*result, entry)
+	}
+	isFork := len(self.children) > 1
+	indentChildren := placement.isRoot || isFork || placement.belowFork
+	childIndentation := placement.indentation
+	if indentChildren {
+		childIndentation += "  "
+	}
+	for _, child := range self.children {
+		child.place(branchPlacement{
+			belowFork:   placement.belowFork || isFork,
+			indentation: childIndentation,
+			isOnlyChild: !indentChildren,
+			isRoot:      false,
+		}, result)
 	}
 }
 
